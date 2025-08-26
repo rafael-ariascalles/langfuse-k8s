@@ -1,0 +1,272 @@
+# Clean EFS + S3 Configuration for Langfuse on EKS
+# Fully stateless deployment - no local EBS volumes
+
+global:
+  security:
+    allowInsecureImages: true
+
+# === LANGFUSE APPLICATION ===
+langfuse:
+  logging:
+    level: info
+    format: json
+
+  # Secrets configuration
+  salt:
+    secretKeyRef:
+      name: langfuse-core-secrets
+      key: salt
+  encryptionKey:
+    secretKeyRef:
+      name: langfuse-core-secrets
+      key: encryption-key
+  nextauth:
+    secret:
+      secretKeyRef:
+        name: langfuse-core-secrets
+        key: nextauth-secret
+
+  # IRSA service account
+  serviceAccount:
+    create: true
+    name: langfuse
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::ACCOUNT-ID:role/langfuse-irsa-role"
+
+  # Web pods configuration
+  web:
+    replicas: 2
+    hpa:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 10
+      targetCPUUtilizationPercentage: 70
+    resources:
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+      requests:
+        cpu: "1"
+        memory: "2Gi"
+
+  # Worker pods configuration  
+  worker:
+    replicas: 2
+    hpa:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 8
+      targetCPUUtilizationPercentage: 80
+    resources:
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+
+  # Ingress for external access
+  ingress:
+    enabled: true
+    className: "alb"
+    annotations:
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/ssl-redirect: '443'
+      alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:REGION:ACCOUNT-ID:certificate/CERT-ID"
+    hosts:
+      - host: "langfuse.your-domain.com"
+        paths:
+          - path: /
+            pathType: Prefix
+
+  # High availability scheduling
+  pod:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/instance: langfuse
+
+# === EXTERNAL POSTGRESQL ===
+postgresql:
+  deploy: false
+  host: "langfuse-postgres.XXXXXXXXXX.us-west-2.rds.amazonaws.com"
+  port: 5432
+  auth:
+    database: "langfuse"
+    username: "langfuse_user"
+    existingSecret: "langfuse-postgresql-auth"
+    secretKeys:
+      userPasswordKey: "password"
+  directUrl: "postgres://langfuse_user:PASSWORD@langfuse-postgres.XXXXXXXXXX.us-west-2.rds.amazonaws.com:5432/langfuse"
+  shadowDatabaseUrl: "postgres://langfuse_user:PASSWORD@langfuse-postgres.XXXXXXXXXX.us-west-2.rds.amazonaws.com:5432/langfuse"
+
+# === CLICKHOUSE WITH S3 + EFS ===
+clickhouse:
+  deploy: true
+  replicaCount: 3
+  resourcesPreset: "2xlarge"
+  
+  # Authentication
+  auth:
+    existingSecret: "langfuse-clickhouse-auth"
+    existingSecretKey: "password"
+
+  # DISABLE local persistence - using EFS
+  persistence:
+    enabled: false
+
+  # EFS volume for metadata
+  extraVolumes:
+    - name: clickhouse-efs
+      persistentVolumeClaim:
+        claimName: clickhouse-efs-pvc
+
+  extraVolumeMounts:
+    - name: clickhouse-efs
+      mountPath: /bitnami/clickhouse
+      subPath: clickhouse
+
+  # S3 storage configuration via ConfigMap
+  # This creates a ConfigMap mounted at /opt/bitnami/clickhouse/etc/conf.d/storage.xml
+  configdFiles:
+    storage.xml: |
+      <clickhouse>
+          <storage_configuration>
+              <disks>
+                  <!-- EFS disk for metadata (shared across pods) -->
+                  <metadata_disk>
+                      <path>/bitnami/clickhouse/metadata/</path>
+                      <keep_free_space_bytes>1073741824</keep_free_space_bytes>
+                  </metadata_disk>
+                  
+                  <!-- S3 disk for all data -->
+                  <s3_disk>
+                      <type>s3</type>
+                      <endpoint>https://s3.us-west-2.amazonaws.com/your-org-langfuse-clickhouse-bucket/</endpoint>
+                      <use_environment_credentials>1</use_environment_credentials>
+                      <region>us-west-2</region>
+                      <object_storage_type>s3</object_storage_type>
+                      <metadata_type>local</metadata_type>
+                      <metadata_path>/bitnami/clickhouse/metadata/s3/</metadata_path>
+                      <cache_enabled>false</cache_enabled>
+                  </s3_disk>
+              </disks>
+              
+              <policies>
+                  <!-- S3-only storage policy -->
+                  <s3_only>
+                      <volumes>
+                          <main>
+                              <disk>s3_disk</disk>
+                          </main>
+                      </volumes>
+                  </s3_only>
+              </policies>
+          </storage_configuration>
+          
+          <!-- S3 optimization settings -->
+          <s3>
+              <max_connections>1000</max_connections>
+              <retry_attempts>10</retry_attempts>
+              <connect_timeout_ms>10000</connect_timeout_ms>
+              <request_timeout_ms>60000</request_timeout_ms>
+          </s3>
+          
+          <!-- Optimized for network storage -->
+          <merge_tree>
+              <max_parts_in_total>50000</max_parts_in_total>
+              <parts_to_delay_insert>100</parts_to_delay_insert>
+              <parts_to_throw_insert>200</parts_to_throw_insert>
+          </merge_tree>
+          
+          <!-- Memory and performance settings -->
+          <profiles>
+              <default>
+                  <max_memory_usage>6000000000</max_memory_usage>
+                  <use_uncompressed_cache>0</use_uncompressed_cache>
+                  <load_balancing>round_robin</load_balancing>
+              </default>
+          </profiles>
+      </clickhouse>
+
+  # ZooKeeper with EFS storage
+  zookeeper:
+    enabled: true
+    replicaCount: 3
+    persistence:
+      enabled: false
+    extraVolumes:
+      - name: zookeeper-efs
+        persistentVolumeClaim:
+          claimName: clickhouse-efs-pvc
+    extraVolumeMounts:
+      - name: zookeeper-efs
+        mountPath: /bitnami/zookeeper
+        subPath: zookeeper
+    resources:
+      limits:
+        cpu: "500m"
+        memory: "1Gi"
+      requests:
+        cpu: "250m"
+        memory: "512Mi"
+
+  # Resource configuration
+  resources:
+    limits:
+      cpu: "4"
+      memory: "8Gi"
+    requests:
+      cpu: "2"
+      memory: "4Gi"
+
+  # Environment for S3 access
+  extraEnvVars:
+    - name: AWS_REGION
+      value: "us-west-2"
+
+# === REDIS (IN-CLUSTER) ===
+redis:
+  deploy: true
+  architecture: standalone
+  auth:
+    enabled: true
+    existingSecret: "langfuse-redis-auth"
+    existingSecretPasswordKey: "password"
+  primary:
+    persistence:
+      enabled: false  # Using in-memory only for simplicity
+    resources:
+      limits:
+        cpu: "1"
+        memory: "2Gi"
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+
+# === EXTERNAL S3 STORAGE ===
+s3:
+  deploy: false
+  storageProvider: "s3"
+  bucket: "your-org-langfuse-storage-abcd1234"
+  region: "us-west-2"
+  endpoint: "https://s3.us-west-2.amazonaws.com"
+  forcePathStyle: false
+
+  # S3 organization
+  eventUpload:
+    prefix: "events/"
+  batchExport:
+    enabled: true
+    prefix: "exports/"
+  mediaUpload:
+    prefix: "media/"
+
+  # Performance settings
+  concurrency:
+    reads: 50
+    writes: 50

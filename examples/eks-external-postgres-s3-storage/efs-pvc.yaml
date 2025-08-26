@@ -1,0 +1,68 @@
+# EFS Storage Class and PVC for ClickHouse Metadata
+# This enables fully network-attached storage without local EBS volumes
+
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: efs-sc
+provisioner: efs.csi.aws.com
+parameters:
+  provisioningMode: efs-ap
+  fileSystemId: fs-XXXXXXXXX  # Replace with your EFS file system ID
+  directoryPerms: "0755"
+  gidRangeStart: "1000"
+  gidRangeEnd: "2000"
+  basePath: "/langfuse-clickhouse"
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: clickhouse-efs-pvc
+  namespace: langfuse
+spec:
+  accessModes:
+    - ReadWriteMany  # EFS supports multiple writers
+  storageClassName: efs-sc
+  resources:
+    requests:
+      storage: 100Gi  # EFS size is flexible, this is just a placeholder
+  volumeMode: Filesystem
+
+---
+# Alternative: Static EFS PV if you prefer manual configuration
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: clickhouse-efs-pv
+spec:
+  capacity:
+    storage: 100Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: efs-manual
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: fs-XXXXXXXXX  # Replace with your EFS file system ID
+    volumeAttributes:
+      path: "/langfuse-clickhouse"
+      
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: clickhouse-efs-pvc-manual
+  namespace: langfuse
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: efs-manual
+  volumeName: clickhouse-efs-pv
+  resources:
+    requests:
+      storage: 100Gi

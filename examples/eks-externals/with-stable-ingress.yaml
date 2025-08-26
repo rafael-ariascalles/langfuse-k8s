@@ -1,0 +1,32 @@
+# Stable internal ingress with consistent ALB name and automatic DNS
+nextauth:
+  url: https://langfuse.internal.company.com
+
+langfuse:
+  ingress:
+    enabled: true
+    className: alb
+    annotations:
+      # Internal ALB with stable naming
+      alb.ingress.kubernetes.io/scheme: internal
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/ssl-redirect: '443'
+      alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:REGION:ACCOUNT-ID:certificate/CERT-ID"
+      
+      # Stable ALB name - prevents random names on redeploy
+      alb.ingress.kubernetes.io/load-balancer-name: "langfuse-internal-alb"
+      
+      # Group multiple ingresses to share same ALB (cost optimization)
+      alb.ingress.kubernetes.io/group.name: "langfuse-internal"
+      
+      # External DNS automatically creates/updates Route53 records
+      external-dns.alpha.kubernetes.io/hostname: "langfuse.internal.company.com"
+      
+      # Optional: specify subnets for ALB placement
+      # alb.ingress.kubernetes.io/subnets: "subnet-private1,subnet-private2"
+    
+    hosts:
+      - host: langfuse.internal.company.com
+        paths:
+          - path: /
+            pathType: Prefix

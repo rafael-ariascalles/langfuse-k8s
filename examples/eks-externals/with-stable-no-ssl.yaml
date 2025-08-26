@@ -1,0 +1,28 @@
+# Stable internal ingress without SSL - consistent ALB name and automatic DNS
+nextauth:
+  url: http://langfuse.internal.company.com
+
+langfuse:
+  ingress:
+    enabled: true
+    className: alb
+    annotations:
+      # Internal ALB configuration
+      alb.ingress.kubernetes.io/scheme: internal
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+      
+      # Stable ALB name - prevents random names on redeploy
+      alb.ingress.kubernetes.io/load-balancer-name: "langfuse-internal-alb"
+      
+      # Group multiple ingresses to share same ALB
+      alb.ingress.kubernetes.io/group.name: "langfuse-internal"
+      
+      # External DNS automatically creates/updates Route53 records
+      external-dns.alpha.kubernetes.io/hostname: "langfuse.internal.company.com"
+    
+    hosts:
+      - host: langfuse.internal.company.com
+        paths:
+          - path: /
+            pathType: Prefix

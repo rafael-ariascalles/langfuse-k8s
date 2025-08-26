@@ -1,0 +1,30 @@
+# EFS Storage Configuration for ClickHouse Metadata
+# Creates shared storage accessible by all ClickHouse pods
+
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: efs-langfuse
+provisioner: efs.csi.aws.com
+parameters:
+  provisioningMode: efs-ap
+  fileSystemId: fs-XXXXXXXXX  # Replace with your EFS filesystem ID
+  directoryPerms: "0755"
+  basePath: "/langfuse-clickhouse"
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: clickhouse-efs-pvc
+  namespace: langfuse
+spec:
+  accessModes:
+    - ReadWriteMany  # Multiple pods can mount simultaneously
+  storageClassName: efs-langfuse
+  resources:
+    requests:
+      storage: 100Gi  # EFS scales automatically, this is just a placeholder

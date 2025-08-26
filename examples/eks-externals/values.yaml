@@ -1,0 +1,145 @@
+# EKS Externals: RDS + S3 + EFS (minimal configuration)
+# All secrets managed via single 'langfuse' secret
+
+langfuse:
+  # Core secrets
+  encryptionKey:
+    secretKeyRef:
+      name: langfuse
+      key: encryption-key
+  salt:
+    secretKeyRef:
+      name: langfuse
+      key: salt
+  nextauth:
+    secret:
+      secretKeyRef:
+        name: langfuse
+        key: nextauth-secret
+
+  # IRSA service account for S3 access
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::ACCOUNT-ID:role/langfuse-irsa-role"
+
+# External PostgreSQL RDS
+postgresql:
+  deploy: false
+  host: "langfuse-postgres.XXXXXXXXXX.us-west-2.rds.amazonaws.com"
+  auth:
+    database: "langfuse"
+    username: "langfuse_user"
+    existingSecret: langfuse
+    secretKeys:
+      adminPasswordKey: postgresql-password
+      userPasswordKey: postgresql-password
+
+# ClickHouse with S3 data + EFS metadata
+clickhouse:
+  deploy: true
+  auth:
+    existingSecret: langfuse
+    existingSecretKey: clickhouse-password
+
+  # IRSA service account for ClickHouse S3 access
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::ACCOUNT-ID:role/langfuse-irsa-role"
+
+  # Disable local persistence - using EFS
+  persistence:
+    enabled: false
+
+  # Mount EFS for metadata
+  extraVolumes:
+    - name: clickhouse-efs
+      persistentVolumeClaim:
+        claimName: langfuse-efs-pvc
+  extraVolumeMounts:
+    - name: clickhouse-efs
+      mountPath: /bitnami/clickhouse
+      subPath: clickhouse
+
+  # S3 storage configuration
+  configdFiles:
+    storage.xml: |
+      <clickhouse>
+          <storage_configuration>
+              <disks>
+                  <s3_disk>
+                      <type>s3</type>
+                      <endpoint>https://s3.us-west-2.amazonaws.com/your-org-langfuse-clickhouse-bucket/</endpoint>
+                      <use_environment_credentials>1</use_environment_credentials>
+                      <region>us-west-2</region>
+                      <object_storage_type>s3</object_storage_type>
+                      <metadata_type>local</metadata_type>
+                      <metadata_path>/bitnami/clickhouse/metadata/s3/</metadata_path>
+                  </s3_disk>
+              </disks>
+              <policies>
+                  <s3_only>
+                      <volumes>
+                          <main>
+                              <disk>s3_disk</disk>
+                          </main>
+                      </volumes>
+                  </s3_only>
+              </policies>
+          </storage_configuration>
+      </clickhouse>
+
+  # ZooKeeper with EFS storage
+  zookeeper:
+    enabled: true
+    persistence:
+      enabled: false
+    extraVolumes:
+      - name: zookeeper-efs
+        persistentVolumeClaim:
+          claimName: langfuse-efs-pvc
+    extraVolumeMounts:
+      - name: zookeeper-efs
+        mountPath: /bitnami/zookeeper
+        subPath: zookeeper
+
+  # Environment for S3 access via IRSA (optional - region auto-detected)
+  extraEnvVars:
+    - name: AWS_REGION
+      value: "us-west-2"
+
+# Redis with EFS storage
+redis:
+  deploy: true
+  auth:
+    enabled: true
+    existingSecret: langfuse
+    existingSecretPasswordKey: redis-password
+
+  primary:
+    persistence:
+      enabled: false
+    extraVolumes:
+      - name: redis-efs
+        persistentVolumeClaim:
+          claimName: langfuse-efs-pvc
+    extraVolumeMounts:
+      - name: redis-efs
+        mountPath: /bitnami/redis/data
+        subPath: redis
+
+# External S3 storage
+s3:
+  deploy: false
+  bucket: "your-org-langfuse-storage-abcd1234"
+  region: "us-west-2"
+  endpoint: "https://s3.us-west-2.amazonaws.com"
+
+  eventUpload:
+    prefix: "events/"
+  batchExport:
+    enabled: true
+    prefix: "exports/"
+  mediaUpload:
+    prefix: "media/"
